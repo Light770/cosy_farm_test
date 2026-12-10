@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// Configured for both fast web iteration and future Tauri v2 bundling
+// Configuration prévue à la fois pour le dev web rapide et l'empaquetage Tauri v2
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
@@ -12,4 +12,3 @@ export default defineConfig({
     host: '127.0.0.1',
   },
 });
-

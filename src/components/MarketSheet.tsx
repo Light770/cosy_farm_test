@@ -16,6 +16,7 @@ interface MarketSheetProps {
   onBuyUpgrade: (id: UpgradeId) => void;
 }
 
+/** Étal coopératif partagé entre Mara (ferme) et Bram (village). */
 export function MarketSheet({
   open,
   hud,
@@ -27,11 +28,12 @@ export function MarketSheet({
 }: MarketSheetProps) {
   const [tab, setTab] = useState<MarketTab>('seeds');
   const ownedItems = ITEMS.filter((item) => hud.inventory[item.id] > 0);
+  const title = hud.zone === 'village' ? 'Cloverbrook Co-op' : "Mara's Stall";
 
   return (
     <BottomSheet
       open={open}
-      title="Mara's Stall"
+      title={title}
       subtitle="Fresh seeds, fair harvest prices, and timber help."
       onClose={onClose}
       headerRight={
@@ -235,4 +237,3 @@ export function MarketSheet({
     </BottomSheet>
   );
 }
-

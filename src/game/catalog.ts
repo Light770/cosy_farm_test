@@ -6,13 +6,13 @@ export const WORLD_ROWS = 27;
 export const WORLD_WIDTH = WORLD_COLS * TILE_SIZE;
 export const WORLD_HEIGHT = WORLD_ROWS * TILE_SIZE;
 
-/** In 59x49 player & NPC sheets, measured feet rest centered at (29, 35). */
+/** Dans les planches 59x49 du joueur et des PNJ, les pieds reposent exactement sur (29, 35). */
 export const CHAR_FRAME_W = 59;
 export const CHAR_FRAME_H = 49;
 export const CHAR_ANCHOR_X = 29;
 export const CHAR_ANCHOR_Y = 35;
 
-/** Verified frame sequence avoiding the split-head defect on Hoe/Down frame index 1. */
+/** Séquences vérifiées évitant la frame d'index 1 coupée sur Hoe/Down.png. */
 export const PLAYER_ACTION_FRAMES = {
   idle: { down: [0, 1, 2, 3], side: [0, 1, 2, 3], up: [0, 1, 2, 3] },
   walk: { down: [0, 1, 2, 3], side: [0, 1, 2, 3], up: [0, 1, 2, 3] },
@@ -25,7 +25,7 @@ export const PLAYER_ACTION_FRAMES = {
 
 export interface AnimalSheetSpec {
   frameW: number;
-  /** Cow sheets are 462x432 (16 rows of 27px), despite the original "33x26" filename. */
+  /** Les planches des vaches font 462x432 (16 lignes de 27px), malgré le nom d'origine « 33x26 ». */
   frameH: number;
   anchorY: number;
   walkFrames: { side: number; down: number; up: number };
@@ -163,11 +163,10 @@ export function createEmptyInventory(): Record<ItemId, number> {
   };
 }
 
-/** Returns crop sprite top-left source pixel inside farm/crops.png (128x160). */
+/** Renvoie le rectangle source d'une culture dans farm/crops.png (128x160). */
 export function getCropSourceRect(cropId: CropId, stage: 0 | 1 | 2 | 3) {
   const def = CROP_BY_ID[cropId];
-  // Stages are drawn right-to-left on the sprite sheet: col+3 is sprout, col+0 is ripe.
+  // Les stades sont dessinés de droite à gauche : col+3 correspond à la pousse, col+0 au plant mûr.
   const col = def.sheetBaseCol + (3 - stage);
   return { sx: col * 16, sy: def.sheetRow * 16, sw: 16, sh: 16 };
 }
-

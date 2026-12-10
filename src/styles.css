@@ -1,3 +1,4 @@
+/* Palette chaleureuse bois de cèdre et parchemin harmonisée avec les sprites */
 :root {
   --wood-deep: #3a2316;
   --wood-mid: #6b4329;
@@ -42,7 +43,8 @@ h3 {
 }
 
 p,
-li {
+li,
+blockquote {
   text-wrap: pretty;
 }
 
@@ -100,6 +102,7 @@ button:disabled {
   background: #3c5d2c;
 }
 
+/* Cadre portrait centré sur écran large, plein écran bord à bord sur téléphone */
 @media (min-width: 540px) {
   .viewport-frame {
     padding: 14px;
@@ -150,7 +153,7 @@ button:disabled {
   opacity: 0.8;
 }
 
-/* --- Floating Top HUD --- */
+/* --- Bandeau flottant supérieur --- */
 .hud-top {
   position: absolute;
   inset-block-start: 0;
@@ -209,27 +212,27 @@ button:disabled {
 }
 
 .day-pill-text strong {
-  font-size: 0.86rem;
+  font-size: 0.85rem;
   font-weight: 800;
 }
 
 .day-pill-text small {
-  font-size: 0.67rem;
+  font-size: 0.64rem;
   font-weight: 700;
   color: var(--ink-muted);
 }
 
 .resource-pill {
   min-block-size: var(--target-size);
-  gap: 9px;
-  padding-inline: 11px;
+  gap: 8px;
+  padding-inline: 10px;
 }
 
 .res-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.86rem;
+  font-size: 0.85rem;
   font-weight: 800;
 }
 
@@ -255,7 +258,7 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* --- Floating Bottom Dock --- */
+/* --- Barre d'actions flottante inférieure --- */
 .hud-bottom {
   position: absolute;
   inset-block-end: 0;
@@ -295,9 +298,9 @@ button:disabled {
   pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-inline-size: 100%;
-  padding: 6px 8px;
+  padding: 6px 7px;
   border-radius: 22px;
   background: rgba(250, 242, 225, 0.96);
   border: 2.5px solid var(--wood-deep);
@@ -321,8 +324,8 @@ button:disabled {
   align-items: center;
   justify-content: center;
   gap: 1px;
-  inline-size: 48px;
-  block-size: 48px;
+  inline-size: 46px;
+  block-size: 46px;
   border-radius: 14px;
   background: var(--parchment-well);
   border: 1.5px solid var(--parchment-border);
@@ -336,12 +339,16 @@ button:disabled {
   box-shadow: inset 0 0 0 1.5px var(--amber);
 }
 
+.dock-travel-btn {
+  background: #e9f2d8;
+}
+
 .dock-stall-btn {
   background: #f8e5cf;
 }
 
 .dock-caption {
-  font-size: 0.62rem;
+  font-size: 0.6rem;
   font-weight: 800;
   line-height: 1;
   color: var(--wood-deep);
@@ -375,6 +382,31 @@ button:disabled {
   border: 1.5px solid var(--wood-deep);
 }
 
+.dock-dot.is-sage {
+  background: #77b844;
+}
+
+.village-status-chip {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-inline: 10px;
+  min-inline-size: 112px;
+  line-height: 1.15;
+}
+
+.village-status-chip strong {
+  font-size: 0.82rem;
+  font-weight: 850;
+  color: var(--wood-deep);
+}
+
+.village-status-chip small {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
 .seed-strip {
   display: flex;
   align-items: center;
@@ -394,8 +426,8 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  inline-size: 48px;
-  block-size: 48px;
+  inline-size: 46px;
+  block-size: 46px;
   border-radius: 14px;
   background: var(--parchment-well);
   border: 1.5px solid var(--parchment-border);
@@ -417,14 +449,15 @@ button:disabled {
   position: absolute;
   inset-block-end: 2px;
   inset-inline-end: 4px;
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   font-weight: 900;
   line-height: 1;
   color: var(--wood-deep);
   text-shadow: 0 1px 0 rgba(255, 250, 238, 0.95);
 }
 
-@container stage (inline-size < 355px) {
+/* Ajustement compact pour les très petits écrans mobiles (< 360px) */
+@container stage (inline-size < 360px) {
   .dock-btn,
   .seed-slot {
     inline-size: 44px;
@@ -434,9 +467,14 @@ button:disabled {
   .hud-pill {
     padding-inline: 8px;
   }
+
+  .village-status-chip {
+    min-inline-size: 0;
+    padding-inline: 6px;
+  }
 }
 
-/* --- Native <dialog> Bottom Sheets --- */
+/* --- Panneaux inférieurs natifs <dialog> --- */
 .sheet-dialog {
   margin: auto auto 0;
   padding: 0;
@@ -541,7 +579,117 @@ button:disabled {
   gap: 12px;
 }
 
-/* --- Market Controls & Cards --- */
+/* --- Dialogue des PNJ du village --- */
+.heart-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--parchment-well);
+}
+
+.npc-dialog-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.npc-quote-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: #fffaf0;
+  border: 1.5px solid var(--parchment-border);
+}
+
+.npc-portrait-frame {
+  inline-size: 62px;
+  block-size: 62px;
+  border-radius: 14px;
+  background: var(--parchment-well);
+  border: 2.5px solid var(--wood-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.npc-quote {
+  margin: 2px 0 0;
+  font-size: 0.94rem;
+  line-height: 1.45;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.gift-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gift-label {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.gift-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-block-end: 2px;
+}
+
+.gift-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  min-block-size: 44px;
+  border-radius: 12px;
+  background: #fffaf0;
+  border: 1.5px solid var(--parchment-border);
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gift-chip.is-favorite {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+}
+
+.gift-chip small {
+  color: var(--ink-muted);
+}
+
+.gift-done-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  font-weight: 700;
+}
+
+.npc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.npc-action-btn {
+  flex: 1 1 110px;
+  min-block-size: 46px;
+  padding-inline: 12px;
+}
+
+/* --- Onglets et cartes du marché --- */
 .segmented-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -774,7 +922,7 @@ button:disabled {
   line-height: 1.45;
 }
 
-/* --- Satchel & Sleep --- */
+/* --- Besace et fenêtre de repos --- */
 .bag-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -865,4 +1013,3 @@ button:disabled {
   font-size: 0.88rem;
   font-weight: 800;
 }
-

@@ -10,9 +10,11 @@ interface BottomSheetProps {
   children: ReactNode;
 }
 
+// Détection du support natif de l'attribut closedby pour la fermeture hors cadre
 const supportsClosedBy =
   typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
 
+/** Panneau inférieur modal fondé sur l'élément HTML natif <dialog>. */
 export function BottomSheet({
   open,
   title,
@@ -35,6 +37,7 @@ export function BottomSheet({
     }
   }, [open]);
 
+  // Vérifie si le pointeur tombe à l'extérieur de la boîte du dialogue (repli Safari)
   const isOutside = (e: React.PointerEvent<HTMLDialogElement>) => {
     const dialog = ref.current;
     if (!dialog) return false;
@@ -54,6 +57,7 @@ export function BottomSheet({
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => {
+        // Réinitialise returnValue afin d'éviter toute fuite d'état entre ouvertures
         if (ref.current) ref.current.returnValue = '';
         onClose();
       }}
@@ -93,4 +97,3 @@ export function BottomSheet({
     </dialog>
   );
 }
-

@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
 import { ANIMAL_SPECS, getCropSourceRect, isCropId } from '../game/catalog';
-import type { AnimalKind, CropId, HudSnapshot, ItemId } from '../game/types';
+import type { AnimalKind, CropId, HudSnapshot, ItemId, NpcSpriteKey } from '../game/types';
 
+/** Découpe le sprite mûr d'une culture directement depuis la planche farm/crops.png. */
 export function CropSprite({ cropId, size = 32 }: { cropId: CropId; size?: number }) {
   const { sx, sy } = getCropSourceRect(cropId, 3);
   const scale = size / 16;
@@ -16,6 +17,20 @@ export function CropSprite({ cropId, size = 32 }: { cropId: CropId; size?: numbe
   return <span className="px-sprite" style={style} aria-hidden="true" />;
 }
 
+/** Portrait pixel-art cadré à l'échelle entière 2x sur la pose de face d'un PNJ (236x343). */
+export function NpcPortrait({ spriteKey }: { spriteKey: NpcSpriteKey }) {
+  const style: CSSProperties = {
+    width: 54,
+    height: 54,
+    backgroundImage: `url("./game-assets/${spriteKey}.png")`,
+    backgroundRepeat: 'no-repeat',
+    backgroundSize: `${236 * 2}px ${343 * 2}px`,
+    backgroundPosition: '-32px -21px',
+  };
+  return <span className="px-sprite" style={style} aria-hidden="true" />;
+}
+
+/** Aperçu pixel-art utilisé dans l'onglet Homestead du marché. */
 export function UpgradeSprite({ kind }: { kind: AnimalKind | 'barn' }) {
   if (kind === 'barn') {
     return (
@@ -104,6 +119,40 @@ export function ItemIcon({ itemId, size = 28 }: { itemId: ItemId; size?: number 
     return <WoodGlyph size={size} />;
   }
   return <StoneGlyph size={size} />;
+}
+
+export function HeartGlyph({ filled }: { filled: boolean }) {
+  return (
+    <svg viewBox="0 0 14 14" width={14} height={14} className="px-svg" aria-hidden="true">
+      <path
+        d="M4 2h2v1h2V2h2v1h2v3h-1v2H9v2H7v2H5v-2H3V8H2V6h0V3h2z"
+        fill={filled ? '#e25c7c' : '#dfd0b3'}
+        stroke="#472c1d"
+        strokeWidth="1"
+      />
+    </svg>
+  );
+}
+
+export function VillageGlyph() {
+  return (
+    <svg viewBox="0 0 20 20" width={20} height={20} className="px-svg" aria-hidden="true">
+      <path d="M3 10l7-6 7 6v7H3z" fill="#f1dfbc" stroke="#3c2214" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M1.8 10.2L10 3.2l8.2 7" fill="none" stroke="#c85239" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="8" y="12" width="4" height="5" fill="#7d4a2a" stroke="#3c2214" strokeWidth="1" />
+    </svg>
+  );
+}
+
+export function FarmGlyph() {
+  return (
+    <svg viewBox="0 0 20 20" width={20} height={20} className="px-svg" aria-hidden="true">
+      <path d="M10 16V9" stroke="#4c7c2c" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M10 10C6.5 10 4.5 7.8 4.8 5c2.8 0 5.2 2 5.2 5z" fill="#7ab843" stroke="#2f4d1a" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M10 11c3.5 0 5.5-2.2 5.2-5-2.8 0-5.2 2-5.2 5z" fill="#92cf54" stroke="#2f4d1a" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M4 16.5h12" stroke="#804b2b" strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  );
 }
 
 export function CoinGlyph({ size = 16 }: { size?: number }) {
@@ -205,4 +254,3 @@ export function CloseGlyph() {
     </svg>
   );
 }
-

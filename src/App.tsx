@@ -1,23 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { BagSheet, SleepSheet } from './components/BagAndSleepSheets';
 import { MarketSheet } from './components/MarketSheet';
+import { NpcDialogSheet } from './components/NpcDialogSheet';
 import {
   BagGlyph,
   CoinGlyph,
   CropSprite,
+  FarmGlyph,
   HoeGlyph,
   PhaseGlyph,
   SoundGlyph,
   StallGlyph,
   StoneGlyph,
+  VillageGlyph,
   WoodGlyph,
 } from './components/PixelIcons';
 import { createEmptyInventory, createEmptySeeds, CROPS } from './game/catalog';
 import { HomesteadEngine } from './game/engine';
 import type { HudSnapshot } from './game/types';
 
+// Instantané initial affiché avant la fin du préchargement des sprites
 const INITIAL_HUD: HudSnapshot = {
   ready: false,
+  zone: 'homestead',
+  zoneTitle: 'Homestead',
   day: 1,
   phaseLabel: 'Morning',
   coins: 40,
@@ -32,6 +38,8 @@ const INITIAL_HUD: HudSnapshot = {
   zoom: 2,
   muted: false,
   activeSheet: null,
+  activeNpc: null,
+  unmetTodayCount: 7,
   upgrades: [],
   hint: null,
   totalHarvested: 0,
@@ -56,10 +64,11 @@ export function App() {
     };
   }, []);
 
-  // Show only seeds the player currently carries plus the active slot so the dock stays airy.
+  // N'affiche que les graines possédées ainsi que la graine sélectionnée pour garder la barre aérée
   const visibleSeeds = CROPS.filter(
     (crop) => hud.seeds[crop.id] > 0 || crop.id === hud.selectedSeed,
   );
+  const inVillage = hud.zone === 'village';
 
   return (
     <div className="viewport-frame">
@@ -83,7 +92,7 @@ export function App() {
             <PhaseGlyph phase={hud.phaseLabel} />
             <span className="day-pill-text">
               <strong>Day {hud.day}</strong>
-              <small>{hud.phaseLabel}</small>
+              <small>{hud.zoneTitle} · {hud.phaseLabel}</small>
             </span>
           </button>
 
@@ -111,7 +120,7 @@ export function App() {
               type="button"
               className="hud-icon-btn"
               onClick={() => engineRef.current?.toggleZoom()}
-              aria-label={hud.zoom === 2 ? 'Zoom in close' : 'Zoom out to meadow overview'}
+              aria-label={hud.zoom === 2 ? 'Zoom in close' : 'Zoom out to overview'}
             >
               <span className="zoom-label">{hud.zoom}×</span>
             </button>
@@ -138,40 +147,80 @@ export function App() {
           </p>
 
           <nav className="dock-bar" aria-label="Homestead controls">
-            <button
-              type="button"
-              className={`dock-btn ${hud.mode === 'till' ? 'is-selected' : ''}`}
-              onClick={() => engineRef.current?.toggleMode()}
-              aria-label={hud.mode === 'till' ? 'Exit till grass mode' : 'Till new grass tiles'}
-              aria-pressed={hud.mode === 'till'}
-            >
-              <HoeGlyph />
-              <span className="dock-caption">{hud.mode === 'till' ? 'Till' : 'Auto'}</span>
-            </button>
+            {inVillage ? (
+              <>
+                <button
+                  type="button"
+                  className="dock-btn dock-travel-btn"
+                  onClick={() => engineRef.current?.travelTo('homestead')}
+                  aria-label="Return to homestead farm"
+                >
+                  <FarmGlyph />
+                  <span className="dock-caption">Farm</span>
+                </button>
+
+                <div className="dock-divider" aria-hidden="true" />
+
+                <div className="village-status-chip">
+                  <strong>Cloverbrook</strong>
+                  <small className="num">
+                    {hud.unmetTodayCount > 0
+                      ? `${hud.unmetTodayCount} to greet`
+                      : 'All neighbors greeted'}
+                  </small>
+                </div>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`dock-btn ${hud.mode === 'till' ? 'is-selected' : ''}`}
+                  onClick={() => engineRef.current?.toggleMode()}
+                  aria-label={hud.mode === 'till' ? 'Exit till grass mode' : 'Till new grass tiles'}
+                  aria-pressed={hud.mode === 'till'}
+                >
+                  <HoeGlyph />
+                  <span className="dock-caption">{hud.mode === 'till' ? 'Till' : 'Auto'}</span>
+                </button>
+
+                <div className="dock-divider" aria-hidden="true" />
+
+                <div className="seed-strip" role="group" aria-label="Seed pouch">
+                  {visibleSeeds.map((crop) => {
+                    const count = hud.seeds[crop.id];
+                    const active = hud.mode === 'auto' && hud.selectedSeed === crop.id;
+                    return (
+                      <button
+                        key={crop.id}
+                        type="button"
+                        className={`seed-slot ${active ? 'is-selected' : ''} ${count === 0 ? 'is-empty' : ''}`}
+                        onClick={() => engineRef.current?.selectSeed(crop.id)}
+                        aria-label={`${crop.name} seeds, ${count} left`}
+                        aria-pressed={active}
+                      >
+                        <CropSprite cropId={crop.id} size={28} />
+                        <span className="slot-badge num">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             <div className="dock-divider" aria-hidden="true" />
 
-            <div className="seed-strip" role="group" aria-label="Seed pouch">
-              {visibleSeeds.map((crop) => {
-                const count = hud.seeds[crop.id];
-                const active = hud.mode === 'auto' && hud.selectedSeed === crop.id;
-                return (
-                  <button
-                    key={crop.id}
-                    type="button"
-                    className={`seed-slot ${active ? 'is-selected' : ''} ${count === 0 ? 'is-empty' : ''}`}
-                    onClick={() => engineRef.current?.selectSeed(crop.id)}
-                    aria-label={`${crop.name} seeds, ${count} left`}
-                    aria-pressed={active}
-                  >
-                    <CropSprite cropId={crop.id} size={28} />
-                    <span className="slot-badge num">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="dock-divider" aria-hidden="true" />
+            {!inVillage ? (
+              <button
+                type="button"
+                className="dock-btn dock-travel-btn"
+                onClick={() => engineRef.current?.travelTo('village')}
+                aria-label={`Travel to Cloverbrook village, ${hud.unmetTodayCount} neighbors to greet`}
+              >
+                <VillageGlyph />
+                <span className="dock-caption">Town</span>
+                {hud.unmetTodayCount > 0 ? <span className="dock-dot is-sage" aria-hidden="true" /> : null}
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -188,7 +237,7 @@ export function App() {
               type="button"
               className="dock-btn dock-stall-btn"
               onClick={() => engineRef.current?.openSheet('market')}
-              aria-label="Open Mara's stall"
+              aria-label="Open market stall"
             >
               <StallGlyph />
               <span className="dock-caption">Stall</span>
@@ -222,8 +271,17 @@ export function App() {
           onClose={() => engineRef.current?.openSheet(null)}
           onRest={() => engineRef.current?.restUntilDawn()}
         />
+
+        <NpcDialogSheet
+          open={hud.activeSheet === 'npc'}
+          npc={hud.activeNpc}
+          hud={hud}
+          onClose={() => engineRef.current?.openSheet(null)}
+          onMoreChat={() => engineRef.current?.cycleNpcDialogue()}
+          onGift={(itemId) => engineRef.current?.giftActiveNpc(itemId)}
+          onOpenMarket={() => engineRef.current?.openSheet('market')}
+        />
       </main>
     </div>
   );
 }
-

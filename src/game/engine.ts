@@ -17,13 +17,17 @@ import { findPath, findPathAdjacentTo, type GridPoint } from './pathfinding';
 import { HomesteadRenderer } from './renderer';
 import { clearSave, loadSave, persistSave } from './storage';
 import type {
+  ActiveNpcDialogue,
   AnimalEntity,
   CropId,
+  DayPhase,
   Facing,
   FloatingLabel,
   HudSnapshot,
   InteractionMode,
   ItemId,
+  NpcEntity,
+  NpcId,
   Particle,
   PlayerAction,
   PlotState,
@@ -32,7 +36,28 @@ import type {
   TapMarker,
   UpgradeId,
   WorldProp,
+  ZoneId,
 } from './types';
+import {
+  buildVillageSolidSet,
+  createVillageBorderTrees,
+  createVillageNpcEntities,
+  NPC_BY_ID,
+  VILLAGE_COLS,
+  VILLAGE_ENTRY_SPAWN,
+  VILLAGE_HEIGHT,
+  VILLAGE_HOUSES,
+  VILLAGE_MILL_ANCHOR,
+  VILLAGE_NPCS,
+  VILLAGE_ROWS,
+  VILLAGE_SHOP_BLUE_ANCHOR,
+  VILLAGE_SHOP_BLUE_FRONT,
+  VILLAGE_SIGNPOST_ANCHOR,
+  VILLAGE_SOUTH_GATE_TILES,
+  VILLAGE_WELL_ANCHOR,
+  VILLAGE_WELL_SOLID,
+  VILLAGE_WIDTH,
+} from './village';
 import {
   BARN_ANCHOR,
   buildStaticSolidSet,
@@ -43,6 +68,9 @@ import {
   createAnimal,
   createBorderTrees,
   createInitialSave,
+  FARM_FROM_VILLAGE_SPAWN,
+  FARM_NORTH_GATE_TILES,
+  FARM_SIGNPOST_ANCHOR,
   getAnimalWanderBounds,
   INITIAL_HARVESTABLE_PROPS,
   isInsideGarden,
@@ -58,14 +86,25 @@ type PendingIntent =
   | { type: 'plot'; tx: number; ty: number }
   | { type: 'prop'; propId: string }
   | { type: 'animal'; animalId: string }
+  | { type: 'npc'; npcId: NpcId }
+  | { type: 'travel'; target: ZoneId }
   | { type: 'cabin' }
   | { type: 'shop' }
   | { type: 'well' }
+  | { type: 'village-well' }
   | { type: 'campfire' };
 
-const PLAYER_SPEED = 70; // world px/s
-const DAY_DURATION_SECONDS = 210; // Calm ~3.5 min sunrise-to-twilight cadence
+const PLAYER_SPEED = 72; // Vitesse de déplacement en pixels monde par seconde
+const DAY_DURATION_SECONDS = 210; // Cycle calme d'environ 3 min 30 entre aube et crépuscule
 const SAVE_DEBOUNCE_MS = 900;
+const MAX_HEARTS = 5;
+
+const HOUSE_LABELS: Record<string, string> = {
+  'house-toma': "Toma's workshop",
+  'house-clara': "Clara's bakehouse",
+  'house-mabel': "Mabel's cottage",
+  'house-alder': "Alder's cottage",
+};
 
 export class HomesteadEngine {
   private canvas: HTMLCanvasElement;
@@ -88,6 +127,7 @@ export class HomesteadEngine {
   private camPanOffsetY = 0;
 
   private ready = false;
+  private zone: ZoneId = 'homestead';
   private day = 1;
   private dayProgress = 0.14;
   private coins = 40;
@@ -103,9 +143,20 @@ export class HomesteadEngine {
   private wellUsedToday = false;
   private totalHarvested = 0;
 
+  // Données et entités persistantes du village de Cloverbrook
+  private villageBorderProps = createVillageBorderTrees();
+  private villageSolids = buildVillageSolidSet();
+  private villageNpcs: NpcEntity[] = createVillageNpcEntities();
+  private npcHearts: Partial<Record<NpcId, number>> = {};
+  private npcTalkedToday = new Set<NpcId>();
+  private npcGiftedToday = new Set<NpcId>();
+  private npcLineCursor: Partial<Record<NpcId, number>> = {};
+  private activeNpcId: NpcId | null = null;
+  private activeNpcText = '';
+
   private mode: InteractionMode = 'auto';
   private activeSheet: SheetKind = null;
-  private hint: string | null = 'Tap ripe turnips to harvest, or tap anywhere to stroll';
+  private hint: string | null = 'Tap ripe turnips to harvest, or head north to the village';
   private hintTimer = 6.5;
 
   private playerX = 8.0 * TILE_SIZE;
@@ -121,8 +172,10 @@ export class HomesteadEngine {
   private intent: PendingIntent | null = null;
   private stepTimer = 0;
 
-  private sleepPhase: 'none' | 'out' | 'in' = 'none';
-  private sleepFade = 0;
+  // Transition par fondu partagée entre le sommeil et le voyage ferme <-> village
+  private fadeMode: 'none' | 'sleep-out' | 'travel-out' | 'in' = 'none';
+  private screenFade = 0;
+  private pendingZone: ZoneId | null = null;
 
   private particles: Particle[] = [];
   private labels: FloatingLabel[] = [];
@@ -147,7 +200,7 @@ export class HomesteadEngine {
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) {
-      throw new Error('Could not acquire 2D canvas context');
+      throw new Error("Impossible d'initialiser le contexte 2D du canvas");
     }
     this.ctx = context;
     this.onSnapshot = onSnapshot;
@@ -158,6 +211,7 @@ export class HomesteadEngine {
     this.applySavedState(initial);
 
     this.resize();
+    this.snapCameraImmediate();
     this.bindEvents();
     this.pushSnapshot(true);
     void this.boot();
@@ -173,9 +227,17 @@ export class HomesteadEngine {
     this.rafId = requestAnimationFrame(this.frame);
   }
 
+  private currentMapDims() {
+    if (this.zone === 'village') {
+      return { cols: VILLAGE_COLS, rows: VILLAGE_ROWS, width: VILLAGE_WIDTH, height: VILLAGE_HEIGHT };
+    }
+    return { cols: WORLD_COLS, rows: WORLD_ROWS, width: WORLD_WIDTH, height: WORLD_HEIGHT };
+  }
+
   private applySavedState(saved: SavedState) {
     this.day = saved.day;
     this.dayProgress = saved.dayProgress;
+    this.zone = saved.zone === 'village' ? 'village' : 'homestead';
     this.coins = saved.coins;
     this.selectedSeed = saved.selectedSeed;
     this.seeds = { ...createInitialSave().seeds, ...saved.seeds };
@@ -201,7 +263,17 @@ export class HomesteadEngine {
     this.staticSolids = buildStaticSolidSet(this.upgrades);
     this.wellUsedToday = saved.wellUsedToday;
     this.totalHarvested = saved.totalHarvested ?? 0;
+    this.npcHearts = { ...(saved.npcHearts ?? {}) };
+    this.npcTalkedToday = new Set(saved.npcTalkedToday ?? []);
+    this.npcGiftedToday = new Set(saved.npcGiftedToday ?? []);
+    this.villageNpcs = createVillageNpcEntities();
     this.audio.setMuted(Boolean(saved.muted));
+
+    if (this.zone === 'village') {
+      this.playerX = VILLAGE_ENTRY_SPAWN.x;
+      this.playerY = VILLAGE_ENTRY_SPAWN.y;
+      this.facing = 'up';
+    }
   }
 
   private scheduleSave() {
@@ -217,6 +289,7 @@ export class HomesteadEngine {
       version: 1,
       day: this.day,
       dayProgress: this.dayProgress,
+      zone: this.zone,
       coins: this.coins,
       selectedSeed: this.selectedSeed,
       seeds: { ...this.seeds },
@@ -246,6 +319,9 @@ export class HomesteadEngine {
       wellUsedToday: this.wellUsedToday,
       muted: this.audio.isMuted(),
       totalHarvested: this.totalHarvested,
+      npcHearts: { ...this.npcHearts },
+      npcTalkedToday: Array.from(this.npcTalkedToday),
+      npcGiftedToday: Array.from(this.npcGiftedToday),
     };
     persistSave(payload);
   }
@@ -286,7 +362,7 @@ export class HomesteadEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent) => {
-    if (this.activeSheet !== null) return;
+    if (this.activeSheet !== null || this.fadeMode !== 'none') return;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) {
       this.keysHeld.add(e.code);
       this.path = [];
@@ -318,7 +394,7 @@ export class HomesteadEngine {
   }
 
   private handlePointerDown = (e: PointerEvent) => {
-    if (this.activeSheet !== null || this.sleepPhase !== 'none') return;
+    if (this.activeSheet !== null || this.fadeMode !== 'none') return;
     this.audio.unlock();
     this.canvas.setPointerCapture(e.pointerId);
     this.pointerState = {
@@ -360,20 +436,45 @@ export class HomesteadEngine {
   };
 
   private clampCameraOffsets() {
-    const maxPanX = Math.max(0, (WORLD_WIDTH - this.viewW / this.zoom) / 2);
-    const maxPanY = Math.max(0, (WORLD_HEIGHT - this.viewH / this.zoom) / 2);
+    const { width, height } = this.currentMapDims();
+    const maxPanX = Math.max(0, (width - this.viewW / this.zoom) / 2);
+    const maxPanY = Math.max(0, (height - this.viewH / this.zoom) / 2);
     this.camPanOffsetX = clamp(this.camPanOffsetX, -maxPanX - 18, maxPanX + 18);
     this.camPanOffsetY = clamp(this.camPanOffsetY, -maxPanY - 18, maxPanY + 18);
   }
 
+  private computeDesiredCamera() {
+    const { width, height } = this.currentMapDims();
+    const halfViewW = this.viewW / (2 * this.zoom);
+    const halfViewH = this.viewH / (2 * this.zoom);
+    const followWeight = this.zone === 'village' ? 0.82 : 0.55;
+    const baseTargetX = this.zoom === 2 ? lerp(width / 2, this.playerX, followWeight) : this.playerX;
+    const baseTargetY = this.zoom === 2 ? lerp(height / 2, this.playerY, followWeight) : this.playerY;
+    const desiredX =
+      halfViewW >= width / 2 ? width / 2 : clamp(baseTargetX + this.camPanOffsetX, halfViewW, width - halfViewW);
+    const desiredY =
+      halfViewH >= height / 2 ? height / 2 : clamp(baseTargetY + this.camPanOffsetY, halfViewH, height - halfViewH);
+    return { desiredX, desiredY };
+  }
+
+  private snapCameraImmediate() {
+    const { desiredX, desiredY } = this.computeDesiredCamera();
+    this.camX = desiredX;
+    this.camY = desiredY;
+  }
+
   private playerTile(): GridPoint {
+    const { cols, rows } = this.currentMapDims();
     return {
-      tx: clamp(Math.floor(this.playerX / TILE_SIZE), 0, WORLD_COLS - 1),
-      ty: clamp(Math.floor(this.playerY / TILE_SIZE), 0, WORLD_ROWS - 1),
+      tx: clamp(Math.floor(this.playerX / TILE_SIZE), 0, cols - 1),
+      ty: clamp(Math.floor(this.playerY / TILE_SIZE), 0, rows - 1),
     };
   }
 
   private isTileBlocked = (tx: number, ty: number): boolean => {
+    if (this.zone === 'village') {
+      return this.villageSolids.has(tileKey(tx, ty));
+    }
     if (this.staticSolids.has(tileKey(tx, ty))) return true;
     for (const p of this.props) {
       if (p.tx === tx && p.ty === ty && p.kind !== 'mushroom-red' && p.kind !== 'mushroom-brown') {
@@ -384,17 +485,131 @@ export class HomesteadEngine {
   };
 
   private dispatchWorldTap(wx: number, wy: number) {
-    if (wx < 0 || wy < 0 || wx >= WORLD_WIDTH || wy >= WORLD_HEIGHT) return;
+    const { width, height } = this.currentMapDims();
+    if (wx < 0 || wy < 0 || wx >= width || wy >= height) return;
 
-    // Gentle recenter when player issues a move/action tap
+    // Recentrage progressif dès qu'un déplacement ou une interaction est demandé
     this.camPanOffsetX *= 0.25;
     this.camPanOffsetY *= 0.25;
 
+    if (this.zone === 'village') {
+      this.dispatchVillageTap(wx, wy);
+    } else {
+      this.dispatchHomesteadTap(wx, wy);
+    }
+  }
+
+  private dispatchVillageTap(wx: number, wy: number) {
     const tx = Math.floor(wx / TILE_SIZE);
     const ty = Math.floor(wy / TILE_SIZE);
     const start = this.playerTile();
 
-    // 1. Generous hit test for living animals first
+    // 1. Zone de détection généreuse sur les 7 PNJ villageois
+    let nearestNpc: NpcEntity | null = null;
+    let bestDist = 18;
+    for (const npc of this.villageNpcs) {
+      const d = Math.hypot(wx - npc.x, wy - (npc.y - 10));
+      if (d < bestDist) {
+        bestDist = d;
+        nearestNpc = npc;
+      }
+    }
+    if (nearestNpc) {
+      this.spawnTapMarker(nearestNpc.x, nearestNpc.y - 2, '#ffe194');
+      this.audio.tap();
+      this.intent = { type: 'npc', npcId: nearestNpc.id };
+      const targetTile = { tx: Math.floor(nearestNpc.x / TILE_SIZE), ty: Math.floor(nearestNpc.y / TILE_SIZE) };
+      this.path =
+        findPathAdjacentTo(start, [targetTile], this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS) ??
+        findPath(start, targetTile, this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS);
+      return;
+    }
+
+    // 2. Sortie sud ou panneau indiquant le retour vers la ferme
+    const hitSouthSign = Math.hypot(wx - VILLAGE_SIGNPOST_ANCHOR.x, wy - (VILLAGE_SIGNPOST_ANCHOR.y - 12)) <= 18;
+    const hitSouthGate = ty >= 24 && tx >= 10 && tx <= 13;
+    if (hitSouthSign || hitSouthGate) {
+      this.spawnTapMarker(12.0 * TILE_SIZE, 25.2 * TILE_SIZE, '#d7f4a4');
+      this.audio.tap();
+      this.intent = { type: 'travel', target: 'homestead' };
+      this.path = findPath(start, VILLAGE_SOUTH_GATE_TILES[0], this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS);
+      return;
+    }
+
+    // 3. Étal bleu coopératif de Bram
+    if (
+      Math.abs(wx - VILLAGE_SHOP_BLUE_ANCHOR.x) <= 27 &&
+      wy >= VILLAGE_SHOP_BLUE_ANCHOR.y - 52 &&
+      wy <= VILLAGE_SHOP_BLUE_ANCHOR.y + 4
+    ) {
+      this.spawnTapMarker(VILLAGE_SHOP_BLUE_ANCHOR.x, VILLAGE_SHOP_BLUE_ANCHOR.y, '#ffe194');
+      this.audio.tap();
+      this.intent = { type: 'shop' };
+      this.path = findPath(start, VILLAGE_SHOP_BLUE_FRONT, this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS);
+      return;
+    }
+
+    // 4. Puits central (petit souhait paisible)
+    if (
+      Math.abs(wx - VILLAGE_WELL_ANCHOR.x) <= 23 &&
+      wy >= VILLAGE_WELL_ANCHOR.y - 48 &&
+      wy <= VILLAGE_WELL_ANCHOR.y + 4
+    ) {
+      this.spawnTapMarker(VILLAGE_WELL_ANCHOR.x, VILLAGE_WELL_ANCHOR.y - 4, '#9ee4ff');
+      this.audio.tap();
+      const adj = findPathAdjacentTo(start, VILLAGE_WELL_SOLID, this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS);
+      if (adj !== null) {
+        this.intent = { type: 'village-well' };
+        this.path = adj;
+      }
+      return;
+    }
+
+    // 5. Indice léger en touchant une chaumière ou le grand moulin
+    if (
+      Math.abs(wx - VILLAGE_MILL_ANCHOR.x) <= 34 &&
+      wy >= VILLAGE_MILL_ANCHOR.y - 120 &&
+      wy <= VILLAGE_MILL_ANCHOR.y
+    ) {
+      this.spawnLabel(VILLAGE_MILL_ANCHOR.x, VILLAGE_MILL_ANCHOR.y - 68, 'Cloverbrook Mill', '#fff5d4');
+      this.audio.tap();
+      return;
+    }
+
+    for (const house of VILLAGE_HOUSES) {
+      if (Math.abs(wx - house.x) <= 40 && wy >= house.y - 84 && wy <= house.y) {
+        this.spawnLabel(house.x, house.y - 56, HOUSE_LABELS[house.id] ?? 'Cottage', '#fff5d4');
+        this.audio.tap();
+        return;
+      }
+    }
+
+    // 6. Déplacement libre sur la place et les allées du village
+    if (!this.isTileBlocked(tx, ty)) {
+      this.spawnTapMarker(wx, wy, '#fff8de');
+      this.audio.tap();
+      this.intent = { type: 'walk', tx, ty };
+      this.path = findPath(start, { tx, ty }, this.isTileBlocked, VILLAGE_COLS, VILLAGE_ROWS);
+    }
+  }
+
+  private dispatchHomesteadTap(wx: number, wy: number) {
+    const tx = Math.floor(wx / TILE_SIZE);
+    const ty = Math.floor(wy / TILE_SIZE);
+    const start = this.playerTile();
+
+    // 1. Sortie nord ou panneau vers le village
+    const hitNorthSign = Math.hypot(wx - FARM_SIGNPOST_ANCHOR.x, wy - (FARM_SIGNPOST_ANCHOR.y - 12)) <= 18;
+    const hitNorthGate = ty <= 5 && tx >= 7 && tx <= 10;
+    if (hitNorthSign || hitNorthGate) {
+      this.spawnTapMarker(9.0 * TILE_SIZE, 4.7 * TILE_SIZE, '#d7f4a4');
+      this.audio.tap();
+      this.intent = { type: 'travel', target: 'village' };
+      this.path = findPath(start, FARM_NORTH_GATE_TILES[0], this.isTileBlocked);
+      return;
+    }
+
+    // 2. Sélection tolérante des animaux en mouvement
     let nearestAnimal: AnimalEntity | null = null;
     let bestDist = 17;
     for (const animal of this.animals) {
@@ -413,12 +628,8 @@ export class HomesteadEngine {
       return;
     }
 
-    // 2. Cabin (rest until dawn)
-    if (
-      Math.abs(wx - CABIN_ANCHOR.x) <= 38 &&
-      wy >= CABIN_ANCHOR.y - 84 &&
-      wy <= CABIN_ANCHOR.y + 4
-    ) {
+    // 3. Chalet (dormir jusqu'à l'aube)
+    if (Math.abs(wx - CABIN_ANCHOR.x) <= 38 && wy >= CABIN_ANCHOR.y - 84 && wy <= CABIN_ANCHOR.y + 4) {
       this.spawnTapMarker(CABIN_ANCHOR.x - 10, CABIN_ANCHOR.y - 4, '#ffe194');
       this.audio.tap();
       this.intent = { type: 'cabin' };
@@ -426,12 +637,8 @@ export class HomesteadEngine {
       return;
     }
 
-    // 3. Market stall / shopkeeper Mara
-    if (
-      Math.abs(wx - SHOP_ANCHOR.x) <= 27 &&
-      wy >= SHOP_ANCHOR.y - 52 &&
-      wy <= SHOP_ANCHOR.y + 4
-    ) {
+    // 4. Étal de marché / Mara
+    if (Math.abs(wx - SHOP_ANCHOR.x) <= 27 && wy >= SHOP_ANCHOR.y - 52 && wy <= SHOP_ANCHOR.y + 4) {
       this.spawnTapMarker(SHOP_ANCHOR.x, SHOP_ANCHOR.y - 2, '#ffe194');
       this.audio.tap();
       this.intent = { type: 'shop' };
@@ -439,12 +646,8 @@ export class HomesteadEngine {
       return;
     }
 
-    // 4. Stone well (daily morning-dew blessing)
-    if (
-      Math.abs(wx - WELL_ANCHOR.x) <= 23 &&
-      wy >= WELL_ANCHOR.y - 48 &&
-      wy <= WELL_ANCHOR.y + 2
-    ) {
+    // 5. Puits en pierre (brume matinale sur tout le potager)
+    if (Math.abs(wx - WELL_ANCHOR.x) <= 23 && wy >= WELL_ANCHOR.y - 48 && wy <= WELL_ANCHOR.y + 2) {
       this.spawnTapMarker(WELL_ANCHOR.x, WELL_ANCHOR.y - 4, '#9ee4ff');
       this.audio.tap();
       const adj = findPathAdjacentTo(start, WELL_SOLID, this.isTileBlocked);
@@ -455,7 +658,7 @@ export class HomesteadEngine {
       return;
     }
 
-    // 5. Campfire (warm spark burst & ambient cheer)
+    // 6. Feu de camp
     const fireCx = (CAMPFIRE_TILE.tx + 0.5) * TILE_SIZE;
     const fireCy = (CAMPFIRE_TILE.ty + 0.5) * TILE_SIZE;
     if (Math.hypot(wx - fireCx, wy - fireCy) <= 13) {
@@ -469,18 +672,12 @@ export class HomesteadEngine {
       return;
     }
 
-    // 6. Harvestable trees, rocks, and forage mushrooms (forgiving canopy hitbox)
+    // 7. Arbres, rochers et champignons sauvages
     const prop = this.findTappedProp(wx, wy, tx, ty);
     if (prop) {
       this.spawnTapMarker((prop.tx + 0.5) * TILE_SIZE, (prop.ty + 0.65) * TILE_SIZE, '#f8e6a0');
       this.audio.tap();
-      if (prop.kind === 'mushroom-red' || prop.kind === 'mushroom-brown') {
-        const adj = findPathAdjacentTo(start, [{ tx: prop.tx, ty: prop.ty }], this.isTileBlocked);
-        if (adj !== null) {
-          this.intent = { type: 'prop', propId: prop.id };
-          this.path = adj;
-        }
-      } else if (prop.kind === 'stump') {
+      if (prop.kind === 'stump') {
         this.showHint('Tree stumps sprout fresh overnight');
       } else {
         const adj = findPathAdjacentTo(start, [{ tx: prop.tx, ty: prop.ty }], this.isTileBlocked);
@@ -492,7 +689,7 @@ export class HomesteadEngine {
       return;
     }
 
-    // 7. Existing soil plot or tillable meadow grass
+    // 8. Parcelle labourée existante ou herbe cultivable
     const existingPlot = this.plots.get(tileKey(tx, ty));
     const wantsTill =
       (this.mode === 'till' || isInsideGarden(tx, ty)) &&
@@ -509,7 +706,7 @@ export class HomesteadEngine {
       return;
     }
 
-    // 8. Plain tap-to-walk
+    // 9. Marche libre jusqu'à la tuile touchée
     if (!this.isTileBlocked(tx, ty)) {
       this.spawnTapMarker(wx, wy, '#fff8de');
       this.audio.tap();
@@ -547,6 +744,17 @@ export class HomesteadEngine {
     }
   }
 
+  private turnNpcTowardPlayer(npc: NpcEntity) {
+    const dx = this.playerX - npc.x;
+    const dy = this.playerY - npc.y;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      npc.facing = 'side';
+      npc.flipX = dx < 0;
+    } else {
+      npc.facing = dy >= 0 ? 'down' : 'up';
+    }
+  }
+
   private triggerAction(action: PlayerAction, duration: number, onEffect: () => void) {
     this.action = action;
     this.animTime = 0;
@@ -564,6 +772,36 @@ export class HomesteadEngine {
       return;
     }
 
+    if (intent.type === 'travel') {
+      this.intent = null;
+      this.travelTo(intent.target);
+      return;
+    }
+
+    if (intent.type === 'npc') {
+      const npc = this.villageNpcs.find((n) => n.id === intent.npcId);
+      if (!npc) {
+        this.intent = null;
+        return;
+      }
+      if (Math.hypot(npc.x - this.playerX, npc.y - this.playerY) > 30) {
+        const adj = findPathAdjacentTo(
+          this.playerTile(),
+          [{ tx: Math.floor(npc.x / TILE_SIZE), ty: Math.floor(npc.y / TILE_SIZE) }],
+          this.isTileBlocked,
+          VILLAGE_COLS,
+          VILLAGE_ROWS,
+        );
+        if (adj && adj.length > 0) {
+          this.path = adj;
+          return;
+        }
+      }
+      this.intent = null;
+      this.greetNpc(npc);
+      return;
+    }
+
     if (intent.type === 'cabin') {
       this.intent = null;
       this.faceToward(CABIN_ANCHOR.x, CABIN_ANCHOR.y - 16);
@@ -573,7 +811,8 @@ export class HomesteadEngine {
 
     if (intent.type === 'shop') {
       this.intent = null;
-      this.faceToward(SHOP_ANCHOR.x, SHOP_ANCHOR.y - 16);
+      const anchor = this.zone === 'village' ? VILLAGE_SHOP_BLUE_ANCHOR : SHOP_ANCHOR;
+      this.faceToward(anchor.x, anchor.y - 16);
       this.openSheet('market');
       return;
     }
@@ -582,6 +821,17 @@ export class HomesteadEngine {
       this.intent = null;
       this.faceToward(WELL_ANCHOR.x, WELL_ANCHOR.y - 12);
       this.triggerAction('pickup', 0.3, () => this.useWell());
+      return;
+    }
+
+    if (intent.type === 'village-well') {
+      this.intent = null;
+      this.faceToward(VILLAGE_WELL_ANCHOR.x, VILLAGE_WELL_ANCHOR.y - 12);
+      this.triggerAction('pickup', 0.26, () => {
+        this.audio.wellBlessing();
+        this.spawnBurst(VILLAGE_WELL_ANCHOR.x, VILLAGE_WELL_ANCHOR.y - 22, 10, '#9ee4ff', 'droplet', 28, 34);
+        this.spawnLabel(VILLAGE_WELL_ANCHOR.x, VILLAGE_WELL_ANCHOR.y - 34, 'Made a quiet wish', '#d4f5ff');
+      });
       return;
     }
 
@@ -649,80 +899,126 @@ export class HomesteadEngine {
     }
 
     if (intent.type === 'plot') {
-      const { tx, ty } = intent;
-      this.intent = null;
-      const px = (tx + 0.5) * TILE_SIZE;
-      const py = (ty + 0.5) * TILE_SIZE;
-      this.faceToward(px, py);
-
-      const key = tileKey(tx, ty);
-      const plot = this.plots.get(key);
-
-      if (!plot) {
-        if (!canTillTile(tx, ty, this.staticSolids, this.props)) return;
-        this.triggerAction('hoe', 0.34, () => {
-          this.plots.set(key, { x: tx, y: ty, cropId: null, growth: 0, dewed: false });
-          this.audio.till();
-          this.spawnBurst(px, py, 7, '#8c5332', 'pixel', 24, 52);
-          this.markDirtyAndSave();
-        });
-        return;
-      }
-
-      if (!plot.cropId) {
-        const seedToUse = this.pickAvailableSeed();
-        if (!seedToUse) {
-          this.showHint("Out of seeds — visit Mara's stall to restock");
-          return;
-        }
-        this.triggerAction('pickup', 0.24, () => {
-          if (plot.cropId || this.seeds[seedToUse] <= 0) return;
-          this.seeds[seedToUse] -= 1;
-          plot.cropId = seedToUse;
-          plot.growth = 0;
-          plot.dewed = false;
-          this.audio.plant();
-          this.spawnBurst(px, py, 6, '#b7e673', 'pixel', 20, 32);
-          this.spawnLabel(px, py - 8, CROP_BY_ID[seedToUse].name, '#e7f9be');
-          this.markDirtyAndSave();
-        });
-        return;
-      }
-
-      const def = CROP_BY_ID[plot.cropId];
-      if (plot.growth >= def.growSeconds) {
-        this.triggerAction('pickup', 0.26, () => {
-          if (!plot.cropId) return;
-          const harvestedId = plot.cropId;
-          const crop = CROP_BY_ID[harvestedId];
-          this.inventory[harvestedId] += 1;
-          this.totalHarvested += 1;
-          plot.cropId = null;
-          plot.growth = 0;
-          plot.dewed = false;
-          this.audio.harvest();
-          this.spawnBurst(px, py - 3, 10, crop.accent, 'sparkle', 34, 18);
-          this.spawnLabel(px, py - 10, `+1 ${crop.name}`, '#fff5be');
-          if (this.totalHarvested === 1) {
-            this.showHint('Tap tilled soil to plant, or visit Mara to sell');
-          }
-          this.markDirtyAndSave();
-        });
-      } else if (!plot.dewed) {
-        this.triggerAction('pickup', 0.24, () => {
-          if (!plot.cropId) return;
-          plot.dewed = true;
-          plot.growth = Math.min(def.growSeconds, plot.growth + def.growSeconds * 0.22);
-          this.audio.dew();
-          this.spawnBurst(px, py - 2, 8, '#6ccaf4', 'droplet', 24, 46);
-          this.spawnLabel(px, py - 9, 'Dewed 2×', '#b8ecff');
-          this.markDirtyAndSave();
-        });
-      } else {
-        const remaining = Math.max(1, Math.ceil((def.growSeconds - plot.growth) / 2));
-        this.spawnLabel(px, py - 9, `${def.name} · ${remaining}s`, '#e8f5e0');
-      }
+      this.executePlotIntent(intent.tx, intent.ty);
     }
+  }
+
+  private executePlotIntent(tx: number, ty: number) {
+    this.intent = null;
+    const px = (tx + 0.5) * TILE_SIZE;
+    const py = (ty + 0.5) * TILE_SIZE;
+    this.faceToward(px, py);
+
+    const key = tileKey(tx, ty);
+    const plot = this.plots.get(key);
+
+    if (!plot) {
+      if (!canTillTile(tx, ty, this.staticSolids, this.props)) return;
+      this.triggerAction('hoe', 0.34, () => {
+        this.plots.set(key, { x: tx, y: ty, cropId: null, growth: 0, dewed: false });
+        this.audio.till();
+        this.spawnBurst(px, py, 7, '#8c5332', 'pixel', 24, 52);
+        this.markDirtyAndSave();
+      });
+      return;
+    }
+
+    if (!plot.cropId) {
+      const seedToUse = this.pickAvailableSeed();
+      if (!seedToUse) {
+        this.showHint("Out of seeds — visit Mara's stall to restock");
+        return;
+      }
+      this.triggerAction('pickup', 0.24, () => {
+        if (plot.cropId || this.seeds[seedToUse] <= 0) return;
+        this.seeds[seedToUse] -= 1;
+        plot.cropId = seedToUse;
+        plot.growth = 0;
+        plot.dewed = false;
+        this.audio.plant();
+        this.spawnBurst(px, py, 6, '#b7e673', 'pixel', 20, 32);
+        this.spawnLabel(px, py - 8, CROP_BY_ID[seedToUse].name, '#e7f9be');
+        this.markDirtyAndSave();
+      });
+      return;
+    }
+
+    const def = CROP_BY_ID[plot.cropId];
+    if (plot.growth >= def.growSeconds) {
+      this.triggerAction('pickup', 0.26, () => {
+        if (!plot.cropId) return;
+        const harvestedId = plot.cropId;
+        const crop = CROP_BY_ID[harvestedId];
+        this.inventory[harvestedId] += 1;
+        this.totalHarvested += 1;
+        plot.cropId = null;
+        plot.growth = 0;
+        plot.dewed = false;
+        this.audio.harvest();
+        this.spawnBurst(px, py - 3, 10, crop.accent, 'sparkle', 34, 18);
+        this.spawnLabel(px, py - 10, `+1 ${crop.name}`, '#fff5be');
+        if (this.totalHarvested === 1) {
+          this.showHint('Tap tilled soil to plant, or visit Mara or the village');
+        }
+        this.markDirtyAndSave();
+      });
+    } else if (!plot.dewed) {
+      this.triggerAction('pickup', 0.24, () => {
+        if (!plot.cropId) return;
+        plot.dewed = true;
+        plot.growth = Math.min(def.growSeconds, plot.growth + def.growSeconds * 0.22);
+        this.audio.dew();
+        this.spawnBurst(px, py - 2, 8, '#6ccaf4', 'droplet', 24, 46);
+        this.spawnLabel(px, py - 9, 'Dewed 2×', '#b8ecff');
+        this.markDirtyAndSave();
+      });
+    } else {
+      const remaining = Math.max(1, Math.ceil((def.growSeconds - plot.growth) / 2));
+      this.spawnLabel(px, py - 9, `${def.name} · ${remaining}s`, '#e8f5e0');
+    }
+  }
+
+  private greetNpc(npc: NpcEntity) {
+    this.faceToward(npc.x, npc.y);
+    this.turnNpcTowardPlayer(npc);
+    npc.behavior = 'idle';
+    npc.behaviorTimer = 4.5;
+    npc.hopTimer = 0.28;
+
+    const def = NPC_BY_ID[npc.id];
+    const firstToday = !this.npcTalkedToday.has(npc.id);
+    if (firstToday) {
+      this.npcTalkedToday.add(npc.id);
+      const prev = this.npcHearts[npc.id] ?? 0;
+      if (prev < MAX_HEARTS) {
+        this.npcHearts[npc.id] = prev + 1;
+      }
+      this.spawnBurst(npc.x, npc.y - 18, 4, '#ff7396', 'heart', 18, -14);
+      this.audio.greet();
+    } else {
+      this.audio.tap();
+    }
+
+    this.activeNpcId = npc.id;
+    this.activeNpcText = this.pickOpeningLine(def.id);
+    this.activeSheet = 'npc';
+    this.keysHeld.clear();
+    this.markDirtyAndSave();
+  }
+
+  // Adapte l'accueil d'un habitant aux progrès réalisés à la ferme ou au moment de la journée
+  private pickOpeningLine(id: NpcId): string {
+    const def = NPC_BY_ID[id];
+    if (id === 'toma' && this.upgrades.includes('red-barn')) {
+      return 'That red barn looks right at home in your east pasture. Proud of how those beams came together!';
+    }
+    if (id === 'mabel' && this.upgrades.includes('sheep-mochi')) {
+      return 'I spotted little Mochi trotting past your fence! Tell that sweet puffball Mabel says hello.';
+    }
+    if (id === 'alder' && this.totalHarvested >= 5) {
+      return `${this.totalHarvested} crisp harvests already by Day ${this.day}! You brought real sparkle back to the meadow.`;
+    }
+    return def.greetings[this.phaseLabel()];
   }
 
   private pickAvailableSeed(): CropId | null {
@@ -843,7 +1139,86 @@ export class HomesteadEngine {
     this.markDirtyAndSave();
   }
 
-  // --- Public UI controls called from React HUD / native dialogs ---
+  // --- Commandes publiques appelées par le HUD React et les fenêtres modales ---
+
+  travelTo(target: ZoneId) {
+    if (target === this.zone || this.fadeMode !== 'none') return;
+    this.audio.unlock();
+    this.audio.tap();
+    this.activeSheet = null;
+    this.activeNpcId = null;
+    this.path = [];
+    this.intent = null;
+    this.keysHeld.clear();
+    this.mode = 'auto';
+    this.pendingZone = target;
+    this.fadeMode = 'travel-out';
+    this.pushSnapshot(true);
+  }
+
+  private commitZoneTravel(target: ZoneId) {
+    this.zone = target;
+    this.particles = [];
+    this.labels = [];
+    this.tapMarkers = [];
+    this.camPanOffsetX = 0;
+    this.camPanOffsetY = 0;
+    this.action = 'idle';
+    this.animTime = 0;
+
+    if (target === 'village') {
+      this.playerX = VILLAGE_ENTRY_SPAWN.x;
+      this.playerY = VILLAGE_ENTRY_SPAWN.y;
+      this.facing = 'up';
+      const unmet = VILLAGE_NPCS.length - this.npcTalkedToday.size;
+      this.showHint(
+        unmet > 0
+          ? `Welcome to Cloverbrook Square · ${unmet} neighbors to greet`
+          : 'Cloverbrook Square — tap any villager to chat',
+      );
+    } else {
+      this.playerX = FARM_FROM_VILLAGE_SPAWN.x;
+      this.playerY = FARM_FROM_VILLAGE_SPAWN.y;
+      this.facing = 'down';
+      this.showHint('Back home at Cloverpatch');
+    }
+
+    this.snapCameraImmediate();
+    this.markDirtyAndSave();
+  }
+
+  cycleNpcDialogue() {
+    if (!this.activeNpcId) return;
+    const def = NPC_BY_ID[this.activeNpcId];
+    const cursor = this.npcLineCursor[this.activeNpcId] ?? 0;
+    this.activeNpcText = def.lines[cursor % def.lines.length];
+    this.npcLineCursor[this.activeNpcId] = (cursor + 1) % def.lines.length;
+    this.audio.tap();
+    this.pushSnapshot(true);
+  }
+
+  giftActiveNpc(itemId: ItemId) {
+    if (!this.activeNpcId) return;
+    if (this.npcGiftedToday.has(this.activeNpcId)) return;
+    if (this.inventory[itemId] <= 0) return;
+
+    const def = NPC_BY_ID[this.activeNpcId];
+    const isFav = def.favoriteItem === itemId;
+    this.inventory[itemId] -= 1;
+    this.npcGiftedToday.add(def.id);
+    const gain = isFav ? 2 : 1;
+    this.npcHearts[def.id] = Math.min(MAX_HEARTS, (this.npcHearts[def.id] ?? 0) + gain);
+    this.activeNpcText = isFav ? def.favoriteThanks : def.giftThanks;
+
+    const entity = this.villageNpcs.find((n) => n.id === def.id);
+    if (entity) {
+      entity.hopTimer = 0.28;
+      this.spawnBurst(entity.x, entity.y - 18, isFav ? 8 : 5, isFav ? '#ffe073' : '#ff7396', 'heart', 24, -14);
+      this.spawnLabel(entity.x, entity.y - 26, `+${gain} ♡`, isFav ? '#ffe57f' : '#ffd3df');
+    }
+    this.audio.harvest();
+    this.markDirtyAndSave();
+  }
 
   selectSeed(cropId: CropId) {
     this.audio.unlock();
@@ -854,14 +1229,15 @@ export class HomesteadEngine {
   }
 
   toggleMode() {
+    if (this.zone !== 'homestead') return;
     this.audio.unlock();
     this.mode = this.mode === 'auto' ? 'till' : 'auto';
     this.audio.tap();
-    if (this.mode === 'till') {
-      this.showHint('Till mode: tap any open grass to break new soil');
-    } else {
-      this.showHint('Smart tap mode restored');
-    }
+    this.showHint(
+      this.mode === 'till'
+        ? 'Till mode: tap any open grass to break new soil'
+        : 'Smart tap mode restored',
+    );
     this.pushSnapshot(true);
   }
 
@@ -887,6 +1263,9 @@ export class HomesteadEngine {
   openSheet(sheet: SheetKind) {
     this.audio.unlock();
     this.activeSheet = sheet;
+    if (sheet !== 'npc') {
+      this.activeNpcId = null;
+    }
     this.keysHeld.clear();
     if (sheet !== null) {
       this.audio.tap();
@@ -916,14 +1295,15 @@ export class HomesteadEngine {
     this.inventory[itemId] -= amount;
     this.coins += earned;
     this.audio.coin();
-    this.spawnLabel(SHOP_ANCHOR.x, SHOP_ANCHOR.y - 34, `+${earned}g`, '#ffe57f');
+    const anchor = this.zone === 'village' ? VILLAGE_SHOP_BLUE_ANCHOR : SHOP_ANCHOR;
+    this.spawnLabel(anchor.x, anchor.y - 34, `+${earned}g`, '#ffe57f');
     this.markDirtyAndSave();
   }
 
   sellAllHarvest() {
     let earned = 0;
     for (const item of ITEMS) {
-      // Keep wood and stone by default so players don't accidentally sell building materials
+      // Préserve le bois et la pierre par défaut pour ne pas bloquer la construction
       if (item.id === 'wood' || item.id === 'stone') continue;
       const count = this.inventory[item.id];
       if (count > 0) {
@@ -934,8 +1314,9 @@ export class HomesteadEngine {
     if (earned <= 0) return;
     this.coins += earned;
     this.audio.coin();
-    this.spawnBurst(SHOP_ANCHOR.x, SHOP_ANCHOR.y - 24, 12, '#ffe073', 'sparkle', 34, -6);
-    this.spawnLabel(SHOP_ANCHOR.x, SHOP_ANCHOR.y - 36, `+${earned}g!`, '#ffe57f');
+    const anchor = this.zone === 'village' ? VILLAGE_SHOP_BLUE_ANCHOR : SHOP_ANCHOR;
+    this.spawnBurst(anchor.x, anchor.y - 24, 12, '#ffe073', 'sparkle', 34, -6);
+    this.spawnLabel(anchor.x, anchor.y - 36, `+${earned}g!`, '#ffe57f');
     this.markDirtyAndSave();
   }
 
@@ -954,17 +1335,17 @@ export class HomesteadEngine {
     if (id === 'hen-clover') {
       const hen = createAnimal('animal-clover', 'Clover', 'chicken', 0, 6.4, 21.8, true);
       this.animals.push(hen);
-      this.spawnBurst(hen.x, hen.y - 8, 12, '#fff099', 'sparkle', 34, -8);
+      if (this.zone === 'homestead') this.spawnBurst(hen.x, hen.y - 8, 12, '#fff099', 'sparkle', 34, -8);
       this.showHint('Clover moved in beside the coop!');
     } else if (id === 'sheep-mochi') {
       const sheep = createAnimal('animal-mochi', 'Mochi', 'sheep', 0, 7.6, 22.8, true);
       this.animals.push(sheep);
-      this.spawnBurst(sheep.x, sheep.y - 10, 12, '#fff099', 'sparkle', 36, -8);
+      if (this.zone === 'homestead') this.spawnBurst(sheep.x, sheep.y - 10, 12, '#fff099', 'sparkle', 36, -8);
       this.showHint('Mochi is grazing in the meadow pasture!');
     } else if (id === 'cow-maple') {
       const cow = createAnimal('animal-maple', 'Maple', 'cow', 1, 6.2, 23.1, true);
       this.animals.push(cow);
-      this.spawnBurst(cow.x, cow.y - 10, 12, '#fff099', 'sparkle', 36, -8);
+      if (this.zone === 'homestead') this.spawnBurst(cow.x, cow.y - 10, 12, '#fff099', 'sparkle', 36, -8);
       this.showHint('Maple joined Buttercup in the pasture!');
     } else if (id === 'red-barn') {
       this.staticSolids = buildStaticSolidSet(this.upgrades);
@@ -975,7 +1356,9 @@ export class HomesteadEngine {
           animal.targetX = animal.x;
         }
       }
-      this.spawnBurst(BARN_ANCHOR.x, BARN_ANCHOR.y - 38, 22, '#ffe393', 'sparkle', 56, -6);
+      if (this.zone === 'homestead') {
+        this.spawnBurst(BARN_ANCHOR.x, BARN_ANCHOR.y - 38, 22, '#ffe393', 'sparkle', 56, -6);
+      }
       this.showHint('The Red Barn stands proud in your pasture!');
     }
 
@@ -985,11 +1368,12 @@ export class HomesteadEngine {
   }
 
   restUntilDawn() {
-    if (this.sleepPhase !== 'none') return;
+    if (this.fadeMode !== 'none') return;
     this.activeSheet = null;
+    this.activeNpcId = null;
     this.path = [];
     this.intent = null;
-    this.sleepPhase = 'out';
+    this.fadeMode = 'sleep-out';
     this.audio.sleep();
     this.pushSnapshot(true);
   }
@@ -998,8 +1382,10 @@ export class HomesteadEngine {
     this.day += 1;
     this.dayProgress = 0.08;
     this.wellUsedToday = false;
+    this.npcTalkedToday.clear();
+    this.npcGiftedToday.clear();
 
-    // Grow crops overnight (dewed crops advance nearly two full stages)
+    // Accélération nocturne des pousses (nettement renforcée si arrosées à la rosée)
     for (const plot of this.plots.values()) {
       if (!plot.cropId) continue;
       const def = CROP_BY_ID[plot.cropId];
@@ -1008,7 +1394,7 @@ export class HomesteadEngine {
       plot.dewed = false;
     }
 
-    // Regrow stumps and replenish cleared rocks / mushrooms
+    // Repousse des souches, rochers et champignons sauvages
     const byId = new Map(this.props.map((p) => [p.id, p]));
     for (const seed of INITIAL_HARVESTABLE_PROPS) {
       const current = byId.get(seed.id);
@@ -1021,18 +1407,20 @@ export class HomesteadEngine {
       }
     }
 
-    // Refresh animal morning produce
+    // Réapprovisionnement matinal des productions animales
     for (const animal of this.animals) {
       animal.produceReady = true;
       animal.produceTimer = 0;
     }
 
-    // Step gently onto cabin porch welcoming dawn
+    // Réveil sur le perron du chalet côté ferme
+    this.zone = 'homestead';
     this.playerX = (CABIN_DOOR_TILE.tx + 0.5) * TILE_SIZE;
     this.playerY = (CABIN_DOOR_TILE.ty + 0.7) * TILE_SIZE;
     this.facing = 'down';
     this.camPanOffsetX = 0;
     this.camPanOffsetY = 0;
+    this.snapCameraImmediate();
     this.audio.dawn();
     this.showHint(`Good morning — Day ${this.day} dawned clear`);
     this.markDirtyAndSave();
@@ -1042,15 +1430,18 @@ export class HomesteadEngine {
     clearSave();
     const fresh = createInitialSave();
     this.applySavedState(fresh);
+    this.zone = 'homestead';
     this.playerX = 8.0 * TILE_SIZE;
     this.playerY = 12.2 * TILE_SIZE;
     this.facing = 'down';
     this.path = [];
     this.intent = null;
     this.activeSheet = null;
+    this.activeNpcId = null;
     this.mode = 'auto';
     this.camPanOffsetX = 0;
     this.camPanOffsetY = 0;
+    this.snapCameraImmediate();
     this.showHint('Fresh meadow ready to plant');
     this.markDirtyAndSave();
   }
@@ -1104,6 +1495,7 @@ export class HomesteadEngine {
     this.update(dt);
     if (this.renderer) {
       this.renderer.render(this.ctx, this.dpr, {
+        zone: this.zone,
         time: this.time,
         dayProgress: this.dayProgress,
         camX: this.camX,
@@ -1115,6 +1507,9 @@ export class HomesteadEngine {
         borderProps: this.borderProps,
         props: this.props,
         animals: this.animals,
+        villageBorderProps: this.villageBorderProps,
+        villageNpcs: this.villageNpcs,
+        npcTalkedToday: this.npcTalkedToday,
         upgrades: this.upgrades,
         player: {
           x: this.playerX,
@@ -1131,7 +1526,7 @@ export class HomesteadEngine {
         highlightTile:
           this.intent && 'tx' in this.intent ? { tx: this.intent.tx, ty: this.intent.ty } : null,
         wellUsedToday: this.wellUsedToday,
-        sleepFade: this.sleepFade,
+        screenFade: this.screenFade,
       });
     }
     this.pushSnapshot(false);
@@ -1141,25 +1536,35 @@ export class HomesteadEngine {
   private update(dt: number) {
     this.time += dt;
 
-    // Sleep fade sequence
-    if (this.sleepPhase === 'out') {
-      this.sleepFade = Math.min(1, this.sleepFade + dt * 2.1);
-      if (this.sleepFade >= 1) {
+    // Gestion du fondu de sommeil ou de traversée de zone
+    if (this.fadeMode === 'sleep-out') {
+      this.screenFade = Math.min(1, this.screenFade + dt * 2.1);
+      if (this.screenFade >= 1) {
         this.advanceToMorning();
-        this.sleepPhase = 'in';
+        this.fadeMode = 'in';
       }
       this.hudDirty = true;
       return;
     }
-    if (this.sleepPhase === 'in') {
-      this.sleepFade = Math.max(0, this.sleepFade - dt * 1.9);
-      if (this.sleepFade <= 0) {
-        this.sleepPhase = 'none';
+    if (this.fadeMode === 'travel-out') {
+      this.screenFade = Math.min(1, this.screenFade + dt * 4.4);
+      if (this.screenFade >= 1) {
+        if (this.pendingZone) {
+          this.commitZoneTravel(this.pendingZone);
+          this.pendingZone = null;
+        }
+        this.fadeMode = 'in';
+      }
+      return;
+    }
+    if (this.fadeMode === 'in') {
+      this.screenFade = Math.max(0, this.screenFade - dt * 3.2);
+      if (this.screenFade <= 0) {
+        this.fadeMode = 'none';
       }
       this.hudDirty = true;
     }
 
-    // Hint decay
     if (this.hint && this.hintTimer > 0) {
       this.hintTimer -= dt;
       if (this.hintTimer <= 0) {
@@ -1168,19 +1573,19 @@ export class HomesteadEngine {
       }
     }
 
-    // Soft daylight cycle (lingers peacefully at cozy twilight instead of punishing pass-out)
+    // Cycle solaire doux (se stabilise au crépuscule sans pénalité d'évanouissement)
     const prevPhase = this.phaseLabel();
     if (this.activeSheet === null && this.dayProgress < 0.94) {
       this.dayProgress = Math.min(0.94, this.dayProgress + dt / DAY_DURATION_SECONDS);
       if (this.phaseLabel() !== prevPhase) {
         this.hudDirty = true;
         if (this.phaseLabel() === 'Twilight') {
-          this.showHint('Dusk settled — tap your cabin whenever you want to rest');
+          this.showHint('Dusk settled — tap the Day pill or cabin whenever you wish to rest');
         }
       }
     }
 
-    // Crop real-time growth
+    // Les cultures continuent de pousser tranquillement pendant une visite au village
     for (const plot of this.plots.values()) {
       if (!plot.cropId) continue;
       const def = CROP_BY_ID[plot.cropId];
@@ -1190,19 +1595,16 @@ export class HomesteadEngine {
       }
     }
 
-    // Prop shake/flash recovery
     for (const prop of this.props) {
       if (prop.shakeTimer > 0) prop.shakeTimer = Math.max(0, prop.shakeTimer - dt);
       if (prop.flashTimer > 0) prop.flashTimer = Math.max(0, prop.flashTimer - dt);
     }
 
-    // Player update (tool swing, keyboard steer, or A* tap path)
     this.updatePlayer(dt);
-
-    // Animal gentle AI & produce timers
     this.updateAnimals(dt);
+    this.updateVillagers(dt);
 
-    // Particles, tap ripples, floating labels
+    // Mise à jour des particules, ondes et textes flottants
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
@@ -1230,17 +1632,8 @@ export class HomesteadEngine {
       l.vy *= 0.96;
     }
 
-    // Smooth camera tracking clamped neatly inside wooded frame
-    const halfViewW = this.viewW / (2 * this.zoom);
-    const halfViewH = this.viewH / (2 * this.zoom);
-    const baseTargetX = this.zoom === 2 ? lerp(WORLD_WIDTH / 2, this.playerX, 0.55) : this.playerX;
-    const baseTargetY = this.zoom === 2 ? lerp(14.5 * TILE_SIZE, this.playerY, 0.5) : this.playerY;
-    let desiredX = baseTargetX + this.camPanOffsetX;
-    let desiredY = baseTargetY + this.camPanOffsetY;
-
-    desiredX = halfViewW >= WORLD_WIDTH / 2 ? WORLD_WIDTH / 2 : clamp(desiredX, halfViewW, WORLD_WIDTH - halfViewW);
-    desiredY = halfViewH >= WORLD_HEIGHT / 2 ? WORLD_HEIGHT / 2 : clamp(desiredY, halfViewH, WORLD_HEIGHT - halfViewH);
-
+    // Suivi amorti de la caméra
+    const { desiredX, desiredY } = this.computeDesiredCamera();
     const smooth = 1 - Math.exp(-dt * 7.5);
     this.camX += (desiredX - this.camX) * smooth;
     this.camY += (desiredY - this.camY) * smooth;
@@ -1265,7 +1658,7 @@ export class HomesteadEngine {
       return;
     }
 
-    // Optional WASD / Arrow movement for desktop testing
+    // Déplacement clavier optionnel (ZQSD / WASD / flèches)
     let kx = 0;
     let ky = 0;
     if (this.keysHeld.has('ArrowLeft') || this.keysHeld.has('KeyA')) kx -= 1;
@@ -1274,10 +1667,8 @@ export class HomesteadEngine {
     if (this.keysHeld.has('ArrowDown') || this.keysHeld.has('KeyS')) ky += 1;
     if (kx !== 0 || ky !== 0) {
       const len = Math.hypot(kx, ky);
-      const vx = (kx / len) * PLAYER_SPEED;
-      const vy = (ky / len) * PLAYER_SPEED;
-      const nextX = this.playerX + vx * dt;
-      const nextY = this.playerY + vy * dt;
+      const nextX = this.playerX + (kx / len) * PLAYER_SPEED * dt;
+      const nextY = this.playerY + (ky / len) * PLAYER_SPEED * dt;
       if (!this.isTileBlocked(Math.floor(nextX / TILE_SIZE), Math.floor(this.playerY / TILE_SIZE))) {
         this.playerX = nextX;
       }
@@ -1287,6 +1678,7 @@ export class HomesteadEngine {
       this.faceToward(this.playerX + kx, this.playerY + ky);
       this.action = 'run';
       this.tickFootstep(dt);
+      this.checkStepGateTrigger();
       return;
     }
 
@@ -1320,6 +1712,16 @@ export class HomesteadEngine {
     }
   }
 
+  // Déclenche la transition si le joueur traverse une sortie à pied au clavier
+  private checkStepGateTrigger() {
+    const pt = this.playerTile();
+    if (this.zone === 'homestead' && FARM_NORTH_GATE_TILES.some((g) => g.tx === pt.tx && g.ty === pt.ty)) {
+      this.travelTo('village');
+    } else if (this.zone === 'village' && VILLAGE_SOUTH_GATE_TILES.some((g) => g.tx === pt.tx && g.ty === pt.ty)) {
+      this.travelTo('homestead');
+    }
+  }
+
   private tickFootstep(dt: number) {
     this.stepTimer -= dt;
     if (this.stepTimer <= 0) {
@@ -1339,7 +1741,9 @@ export class HomesteadEngine {
         animal.produceTimer -= dt;
         if (animal.produceTimer <= 0) {
           animal.produceReady = true;
-          this.spawnBurst(animal.x, animal.y - 16, 4, '#fff4b0', 'sparkle', 14, -8);
+          if (this.zone === 'homestead') {
+            this.spawnBurst(animal.x, animal.y - 16, 4, '#fff4b0', 'sparkle', 14, -8);
+          }
         }
       }
 
@@ -1385,11 +1789,88 @@ export class HomesteadEngine {
     }
   }
 
-  private phaseLabel(): HudSnapshot['phaseLabel'] {
+  // Promenade paisible des 7 PNJ dans leur secteur respectif du village
+  private updateVillagers(dt: number) {
+    for (const npc of this.villageNpcs) {
+      npc.animTime += dt;
+      if (npc.hopTimer > 0) npc.hopTimer = Math.max(0, npc.hopTimer - dt);
+
+      // Le PNJ reste immobile face au joueur pendant la conversation
+      if (this.activeNpcId === npc.id) {
+        npc.behavior = 'idle';
+        continue;
+      }
+
+      const def = NPC_BY_ID[npc.id];
+      npc.behaviorTimer -= dt;
+      if (npc.behavior === 'walk') {
+        const dx = npc.targetX - npc.x;
+        const dy = npc.targetY - npc.y;
+        const dist = Math.hypot(dx, dy);
+        const speed = 18;
+        if (dist <= speed * dt || npc.behaviorTimer <= 0) {
+          npc.behavior = 'idle';
+          npc.behaviorTimer = 2.6 + Math.random() * 3.4;
+          npc.animTime = 0;
+          if (Math.random() < 0.45) npc.facing = 'down';
+        } else {
+          const nx = npc.x + (dx / dist) * speed * dt;
+          const ny = npc.y + (dy / dist) * speed * dt;
+          if (this.villageSolids.has(tileKey(Math.floor(nx / TILE_SIZE), Math.floor(ny / TILE_SIZE)))) {
+            npc.behavior = 'idle';
+            npc.behaviorTimer = 1.8;
+          } else {
+            npc.x = nx;
+            npc.y = ny;
+            if (Math.abs(dx) > Math.abs(dy)) {
+              npc.facing = 'side';
+              npc.flipX = dx < 0;
+            } else {
+              npc.facing = dy > 0 ? 'down' : 'up';
+            }
+          }
+        }
+      } else if (npc.behaviorTimer <= 0) {
+        npc.animTime = 0;
+        if (Math.random() < 0.56) {
+          const minX = def.wander.minTx * TILE_SIZE;
+          const maxX = def.wander.maxTx * TILE_SIZE;
+          const minY = def.wander.minTy * TILE_SIZE;
+          const maxY = def.wander.maxTy * TILE_SIZE;
+          npc.targetX = minX + Math.random() * (maxX - minX);
+          npc.targetY = minY + Math.random() * (maxY - minY);
+          npc.behavior = 'walk';
+          npc.behaviorTimer = 2.4 + Math.random() * 2.8;
+        } else {
+          npc.behavior = 'idle';
+          npc.behaviorTimer = 2.2 + Math.random() * 2.6;
+        }
+      }
+    }
+  }
+
+  private phaseLabel(): DayPhase {
     if (this.dayProgress < 0.28) return 'Morning';
     if (this.dayProgress < 0.6) return 'Midday';
     if (this.dayProgress < 0.8) return 'Golden Hour';
     return 'Twilight';
+  }
+
+  private buildActiveNpcSnapshot(): ActiveNpcDialogue | null {
+    if (!this.activeNpcId) return null;
+    const def = NPC_BY_ID[this.activeNpcId];
+    return {
+      id: def.id,
+      name: def.name,
+      role: def.role,
+      spriteKey: def.spriteKey,
+      accent: def.accent,
+      hearts: this.npcHearts[def.id] ?? 0,
+      favoriteName: ITEM_BY_ID[def.favoriteItem].name,
+      text: this.activeNpcText,
+      opensMarket: Boolean(def.opensMarket),
+      giftedToday: this.npcGiftedToday.has(def.id),
+    };
   }
 
   private markDirtyAndSave() {
@@ -1416,6 +1897,8 @@ export class HomesteadEngine {
 
     this.onSnapshot({
       ready: this.ready,
+      zone: this.zone,
+      zoneTitle: this.zone === 'village' ? 'Cloverbrook' : 'Homestead',
       day: this.day,
       phaseLabel: this.phaseLabel(),
       coins: this.coins,
@@ -1430,10 +1913,12 @@ export class HomesteadEngine {
       zoom: this.zoom,
       muted: this.audio.isMuted(),
       activeSheet: this.activeSheet,
+      activeNpc: this.buildActiveNpcSnapshot(),
+      unmetTodayCount: VILLAGE_NPCS.length - this.npcTalkedToday.size,
       upgrades: [...this.upgrades],
       hint: this.hint,
       totalHarvested: this.totalHarvested,
-      sleepTransition: this.sleepFade,
+      sleepTransition: this.screenFade,
     });
   }
 }
@@ -1445,4 +1930,3 @@ function clamp(v: number, min: number, max: number): number {
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
-

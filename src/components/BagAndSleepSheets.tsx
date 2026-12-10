@@ -12,6 +12,7 @@ interface BagSheetProps {
   onReset: () => void;
 }
 
+/** Inventaire de la besace avec confirmation en deux étapes sans déplacement de bouton. */
 export function BagSheet({ open, hud, onClose, onOpenMarket, onReset }: BagSheetProps) {
   const [confirmingReset, setConfirmingReset] = useState(false);
   const owned = ITEMS.filter((item) => hud.inventory[item.id] > 0);
@@ -46,7 +47,7 @@ export function BagSheet({ open, hud, onClose, onOpenMarket, onReset }: BagSheet
 
       {hud.sellableValue > 0 ? (
         <button type="button" className="btn-primary-wide" onClick={onOpenMarket}>
-          <span>Visit Mara&apos;s Stall</span>
+          <span>Visit Co-op Stall</span>
           <span className="btn-coin-tag">
             <CoinGlyph size={14} />
             {hud.sellableValue}g ready
@@ -95,6 +96,7 @@ interface SleepSheetProps {
   onRest: () => void;
 }
 
+/** Confirmation de passage au matin suivant depuis le chalet ou la pastille de jour. */
 export function SleepSheet({ open, day, phaseLabel, onClose, onRest }: SleepSheetProps) {
   return (
     <BottomSheet
@@ -107,6 +109,7 @@ export function SleepSheet({ open, day, phaseLabel, onClose, onRest }: SleepShee
         <li>Dewed crops surge ahead overnight</li>
         <li>Morning-dew mist refills inside the stone well</li>
         <li>Chickens, cows, and sheep greet you with fresh goods</li>
+        <li>Village neighbors are ready for new daily chats and gifts</li>
         <li>Cleared stumps, rocks, and meadow mushrooms replenish</li>
       </ul>
       <div className="sleep-actions">
@@ -120,4 +123,3 @@ export function SleepSheet({ open, day, phaseLabel, onClose, onRest }: SleepShee
     </BottomSheet>
   );
 }
-

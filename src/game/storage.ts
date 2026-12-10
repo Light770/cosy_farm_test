@@ -3,8 +3,8 @@ import type { SavedState } from './types';
 const STORAGE_KEY = 'cloverpatch.save.v1';
 
 /**
- * Thin persistence boundary kept isolated so swapping to Tauri v2's
- * plugin-store or filesystem plugin later touches only this file.
+ * Couche de persistance isolée afin de pouvoir basculer plus tard vers
+ * plugin-store ou le système de fichiers de Tauri v2 en ne modifiant que ce fichier.
  */
 export function loadSave(): SavedState | null {
   try {
@@ -24,7 +24,7 @@ export function persistSave(state: SavedState): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // Ignore storage quota / private browsing errors quietly.
+    // Ignore silencieusement les limites de quota ou la navigation privée.
   }
 }
 
@@ -32,7 +32,6 @@ export function clearSave(): void {
   try {
     window.localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Ignore errors quietly.
+    // Ignore silencieusement les erreurs de suppression locale.
   }
 }
-

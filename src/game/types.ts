@@ -1,3 +1,5 @@
+export type ZoneId = 'homestead' | 'village';
+
 export type CropId = 'turnip' | 'carrot' | 'beet' | 'wheat' | 'sunflower' | 'pumpkin';
 
 export type ItemId = CropId | 'egg' | 'milk' | 'wool' | 'wood' | 'stone' | 'gold' | 'mushroom';
@@ -10,9 +12,23 @@ export type PlayerAction = 'idle' | 'walk' | 'run' | 'hoe' | 'axe' | 'pickaxe' |
 
 export type InteractionMode = 'auto' | 'till';
 
-export type SheetKind = 'market' | 'bag' | 'sleep' | null;
+export type SheetKind = 'market' | 'bag' | 'sleep' | 'npc' | null;
 
 export type UpgradeId = 'hen-clover' | 'sheep-mochi' | 'cow-maple' | 'red-barn';
+
+export type NpcId = 'toma' | 'soren' | 'clara' | 'bram' | 'rowan' | 'alder' | 'mabel';
+
+export type NpcSpriteKey =
+  | 'npcs/npc-1'
+  | 'npcs/npc-2'
+  | 'npcs/npc-3'
+  | 'npcs/npc-4'
+  | 'npcs/npc-5'
+  | 'npcs/npc-6'
+  | 'npcs/npc-7'
+  | 'npcs/npc-8';
+
+export type DayPhase = 'Morning' | 'Midday' | 'Golden Hour' | 'Twilight';
 
 export interface CropDef {
   id: CropId;
@@ -20,7 +36,7 @@ export interface CropDef {
   seedPrice: number;
   sellPrice: number;
   growSeconds: number;
-  /** Left block starts at col 0; right block starts at col 4. Stages read right-to-left (3 -> 0). */
+  /** Bloc gauche à partir de la colonne 0, bloc droit à partir de la colonne 4. Les stades se lisent de droite à gauche (3 -> 0). */
   sheetBaseCol: number;
   sheetRow: number;
   accent: string;
@@ -48,25 +64,34 @@ export interface PlotState {
   x: number;
   y: number;
   cropId: CropId | null;
-  /** Growth progress in seconds (0 .. crop.growSeconds). */
+  /** Avancement de la pousse en secondes (de 0 à crop.growSeconds). */
   growth: number;
-  /** Dew boosts growth 2× and guarantees +1 stage on sleep. */
+  /** La rosée double la vitesse de croissance et accélère fortement la nuit. */
   dewed: boolean;
 }
 
-export type PropKind = 'oak' | 'birch' | 'pine' | 'stump' | 'rock1' | 'rock2' | 'rock3' | 'mushroom-red' | 'mushroom-brown';
+export type PropKind =
+  | 'oak'
+  | 'birch'
+  | 'pine'
+  | 'stump'
+  | 'rock1'
+  | 'rock2'
+  | 'rock3'
+  | 'mushroom-red'
+  | 'mushroom-brown';
 
 export interface WorldProp {
   id: string;
   kind: PropKind;
-  /** Tile anchor (bottom-center rests near tile center-bottom). */
+  /** Coordonnée de tuile d'ancrage (le bas centré repose près du bas de la tuile). */
   tx: number;
   ty: number;
   hp: number;
   maxHp: number;
-  /** Decorative forest rim props cannot be chopped so edges stay framed. */
+  /** Les arbres de bordure ne peuvent pas être coupés pour conserver le cadre forestier. */
   border?: boolean;
-  /** Set when a tree was cut down so it can regrow after sleep. */
+  /** Essence d'origine mémorisée sur une souche pour la repousse du lendemain. */
   originalTree?: 'oak' | 'birch' | 'pine';
   shakeTimer: number;
   flashTimer: number;
@@ -77,7 +102,7 @@ export interface AnimalEntity {
   name: string;
   kind: AnimalKind;
   variant: 0 | 1;
-  /** World pixel position (feet center). */
+  /** Position en pixels monde (centre des pattes). */
   x: number;
   y: number;
   facing: Facing;
@@ -91,6 +116,55 @@ export interface AnimalEntity {
   produceTimer: number;
   petCooldown: number;
   hopTimer: number;
+}
+
+export interface NpcDef {
+  id: NpcId;
+  name: string;
+  role: string;
+  spriteKey: NpcSpriteKey;
+  /** Indique si la frame 0 d'attente de profil contient un artefact (cas de NPCs/3.png). */
+  skipFirstSideIdle?: boolean;
+  /** Permet d'ouvrir directement le marché coopératif depuis la carte de dialogue. */
+  opensMarket?: boolean;
+  favoriteItem: ItemId;
+  accent: string;
+  spawnTx: number;
+  spawnTy: number;
+  /** Zone de promenade calme en coordonnées de tuiles. */
+  wander: { minTx: number; maxTx: number; minTy: number; maxTy: number };
+  greetings: Record<DayPhase, string>;
+  lines: string[];
+  giftThanks: string;
+  favoriteThanks: string;
+}
+
+export interface NpcEntity {
+  id: NpcId;
+  /** Position en pixels monde (centre des pieds). */
+  x: number;
+  y: number;
+  facing: Facing;
+  flipX: boolean;
+  behavior: 'idle' | 'walk';
+  behaviorTimer: number;
+  animTime: number;
+  targetX: number;
+  targetY: number;
+  hopTimer: number;
+}
+
+export interface ActiveNpcDialogue {
+  id: NpcId;
+  name: string;
+  role: string;
+  spriteKey: NpcSpriteKey;
+  accent: string;
+  hearts: number;
+  favoriteName: string;
+  text: string;
+  opensMarket: boolean;
+  giftedToday: boolean;
 }
 
 export interface Particle {
@@ -128,8 +202,9 @@ export interface TapMarker {
 export interface SavedState {
   version: 1;
   day: number;
-  /** Normalized daylight 0 (sunrise) -> 1 (cozy night/twilight). Pauses softly at twilight. */
+  /** Progression lumineuse de 0 (aube) à 1 (crépuscule paisible). */
   dayProgress: number;
+  zone?: ZoneId;
   coins: number;
   selectedSeed: CropId;
   seeds: Record<CropId, number>;
@@ -141,12 +216,18 @@ export interface SavedState {
   wellUsedToday: boolean;
   muted: boolean;
   totalHarvested: number;
+  /** Niveau d'amitié (0 à 5 cœurs) conservé pour chaque PNJ du village. */
+  npcHearts?: Partial<Record<NpcId, number>>;
+  npcTalkedToday?: NpcId[];
+  npcGiftedToday?: NpcId[];
 }
 
 export interface HudSnapshot {
   ready: boolean;
+  zone: ZoneId;
+  zoneTitle: string;
   day: number;
-  phaseLabel: 'Morning' | 'Midday' | 'Golden Hour' | 'Twilight';
+  phaseLabel: DayPhase;
   coins: number;
   wood: number;
   stone: number;
@@ -159,9 +240,10 @@ export interface HudSnapshot {
   zoom: 2 | 3;
   muted: boolean;
   activeSheet: SheetKind;
+  activeNpc: ActiveNpcDialogue | null;
+  unmetTodayCount: number;
   upgrades: UpgradeId[];
   hint: string | null;
   totalHarvested: number;
   sleepTransition: number;
 }
-

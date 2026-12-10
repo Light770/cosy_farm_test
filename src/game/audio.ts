@@ -1,8 +1,8 @@
 import type { AnimalKind } from './types';
 
 /**
- * Soft procedural Web Audio synthesizer so every tap feels warm and tactile
- * without shipping external sound packs yet.
+ * Synthétiseur Web Audio procédural et doux pour rendre chaque interaction
+ * chaleureuse sans dépendre d'un pack sonore externe.
  */
 export class CozyAudio {
   private ctx: AudioContext | null = null;
@@ -16,10 +16,13 @@ export class CozyAudio {
     return this.muted;
   }
 
+  // Déverrouille le contexte audio dès le premier geste utilisateur
   unlock() {
     if (this.muted) return;
     if (!this.ctx) {
-      const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
       this.ctx = new AudioCtor();
     }
@@ -61,6 +64,12 @@ export class CozyAudio {
 
   tap() {
     this.tone(420, 520, 0.05, 'sine', 0.03);
+  }
+
+  // Petit carillon accueillant lors du premier bonjour quotidien à un villageois
+  greet() {
+    this.tone(523.25, 659.25, 0.1, 'sine', 0.055);
+    this.tone(783.99, 880, 0.13, 'triangle', 0.05, 0.06);
   }
 
   till() {
@@ -139,4 +148,3 @@ export class CozyAudio {
     morning.forEach((n, i) => this.tone(n, n * 1.01, 0.3, 'sine', 0.045, i * 0.09));
   }
 }
-
